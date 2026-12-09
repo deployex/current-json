@@ -47,13 +47,22 @@ SIGNATURE_FILE="${OUTPUT_DIRECTORY}/current.json.sig"
 
 jq -n "${JQ_ARGS[@]}" "$FILTER" >"$CURRENT_JSON"
 
+# A key that is only whitespace (a secret set to a single space or blank line, say)
+# would pass a plain -n check and then fail inside openssl with a confusing low-level
+# error - checked against a trimmed copy so that case gets the same clear warning as a
+# genuinely empty one, while the untrimmed value is still what actually gets signed with,
+# since PEM content's own newlines matter.
+SIGNING_KEY_TRIMMED="$(printf '%s' "$SIGNING_KEY" | tr -d '[:space:]')"
+
 SIGNED=false
-if [[ -n "$SIGNING_KEY" ]]; then
+if [[ -n "$SIGNING_KEY_TRIMMED" ]]; then
   key=$(mktemp)
   trap 'shred -u "$key" 2>/dev/null || rm -f "$key"' EXIT
   printf '%s\n' "$SIGNING_KEY" >"$key"
   openssl pkeyutl -sign -rawin -inkey "$key" -in "$CURRENT_JSON" -out "$SIGNATURE_FILE"
   SIGNED=true
+else
+  echo "::warning title=sign-release::signing-key is empty - current.json was written unsigned. If this release was meant to be signed, check that the secret referenced by signing-key is actually set and non-empty."
 fi
 
 {

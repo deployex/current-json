@@ -15,7 +15,8 @@ That document describes the recipe by hand: `sha256sum`, `jq`, `openssl pkeyutl 
   with:
     version: "1.2.3"
     tarball-path: _build/prod/my_app-1.2.3.tar.gz
-    signing-key: ${{ secrets.RELEASE_SIGNING_KEY }}
+    signing-key: ${{ secrets.RELEASE_SIGNING_KEY }} # optional - omit for an unsigned current.json
+    pre-commands: '["bin/my_app eval \"MyApp.Release.migrate()\""]' # optional - defaults to []
 ```
 
 Writes `current.json` (and, with `signing-key` set, `current.json.sig`) to `output-directory` (`.` by default). Publishing those files - to S3, GCS, Azure, or a local path, wherever DeployEx's `Deployer.Release.Adapter` for this application reads from - is the calling workflow's job; this action only builds them.
