@@ -1,0 +1,268 @@
+name: Self-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# No job here pushes, comments, or uploads anything - every job only checks out the
+# repository and either lints the script or runs this action against fixture input. See
+# relup-guard-elixir's own ci.yml for why this is set explicitly rather than left to the
+# repository/org default.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck -x scripts/*.sh
+
+  self-test-unsigned:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: echo "fixture tarball contents" > /tmp/fixture.tar.gz
+
+      - name: current-json (no signing-key)
+        id: current-json
+        uses: ./
+        with:
+          version: "1.2.3"
+          tarball-path: /tmp/fixture.tar.gz
+          output-directory: /tmp/current-json-unsigned
+
+      # signed must be "false", and current.json.sig must not exist - the whole point
+      # of this job is proving the action still produces a usable artifact with no key.
+      - name: Assert unsigned output
+        run: |
+          if [ "${{ steps.current-json.outputs.signed }}" != "false" ]; then
+            echo "::error::Expected signed=false with no signing-key, got '${{ steps.current-json.outputs.signed }}'"
+            exit 1
+          fi
+          if [ -f /tmp/current-json-unsigned/current.json.sig ]; then
+            echo "::error::current.json.sig must not exist when no signing-key was given"
+            exit 1
+          fi
+          if ! jq -e '.checksum == "${{ steps.current-json.outputs.checksum }}" and (has("pre_commands")) and (has("signed_at")) and (has("hot_upgrade_config_change") | not) and (has("app") | not) and (has("env") | not)' /tmp/current-json-unsigned/current.json; then
+            echo "::error::current.json did not have the expected shape"
+            exit 1
+          fi
+
+  self-test-signed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: echo "fixture tarball contents" > /tmp/fixture.tar.gz
+
+      # A throwaway key generated fresh in the job, unrelated to any real
+      # RELEASE_SIGNING_KEY a consumer would configure - this only proves the action
+      # signs correctly, not anything about key custody. Written to GITHUB_OUTPUT with
+      # the heredoc delimiter form Actions requires for a multiline value; fine for a
+      # disposable test-only key with no value outside this one run.
+      - name: Generate a throwaway Ed25519 key
+        id: gen-key
+        run: |
+          openssl genpkey -algorithm Ed25519 -out /tmp/test-key.pem
+          openssl pkey -in /tmp/test-key.pem -pubout -out /tmp/test-key.pub
+          {
+            echo "private-key<<SIGN_RELEASE_EOF"
+            cat /tmp/test-key.pem
+            echo "SIGN_RELEASE_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: current-json (with signing-key)
+        id: current-json
+        uses: ./
+        with:
+          version: "1.2.3"
+          tarball-path: /tmp/fixture.tar.gz
+          app-name: my_app
+          environment: prod
+          signing-key: ${{ steps.gen-key.outputs.private-key }}
+          pre-commands: '["echo hello"]'
+          hot-upgrade-config-change: "true"
+          output-directory: /tmp/current-json-signed
+
+      - name: Assert signed output and verify the signature
+        run: |
+          if [ "${{ steps.current-json.outputs.signed }}" != "true" ]; then
+            echo "::error::Expected signed=true, got '${{ steps.current-json.outputs.signed }}'"
+            exit 1
+          fi
+          if [ ! -f /tmp/current-json-signed/current.json.sig ]; then
+            echo "::error::current.json.sig was not produced"
+            exit 1
+          fi
+          openssl pkeyutl -verify -pubin -inkey /tmp/test-key.pub -rawin \
+            -in /tmp/current-json-signed/current.json -sigfile /tmp/current-json-signed/current.json.sig
+          if ! jq -e '.pre_commands == ["echo hello"] and .hot_upgrade_config_change == true' /tmp/current-json-signed/current.json; then
+            echo "::error::current.json did not have the expected pre_commands/hot_upgrade_config_change"
+            exit 1
+          fi
+          # What ties the signature to one application, one environment and one moment
+          if ! jq -e --argjson signed_at "${{ steps.current-json.outputs.signed-at }}" \
+            '.app == "my_app" and .env == "prod" and .signed_at == $signed_at and ($signed_at > 1700000000)' \
+            /tmp/current-json-signed/current.json; then
+            echo "::error::current.json did not have the expected app/env/signed_at"
+            exit 1
+          fi
+
+  # A signature without app or env would be refused by every DeployEx, so the action
+  # refuses to make one. Two jobs, one for each of the two inputs.
+  self-test-signing-without-app-name-fails:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: echo "fixture tarball contents" > /tmp/fixture.tar.gz
+
+      - name: Generate a throwaway Ed25519 key
+        id: gen-key
+        run: |
+          openssl genpkey -algorithm Ed25519 -out /tmp/test-key.pem
+          {
+            echo "private-key<<SIGN_RELEASE_EOF"
+            cat /tmp/test-key.pem
+            echo "SIGN_RELEASE_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: current-json (expected to fail - signing with no app-name)
+        id: current-json
+        continue-on-error: true
+        uses: ./
+        with:
+          environment: prod
+          version: "1.2.3"
+          tarball-path: /tmp/fixture.tar.gz
+          signing-key: ${{ steps.gen-key.outputs.private-key }}
+          output-directory: /tmp/current-json-no-app
+
+      - name: Assert it failed and signed nothing
+        run: |
+          if [ "${{ steps.current-json.outcome }}" != "failure" ]; then
+            echo "::error::current-json was expected to fail (signing-key with no app-name), but its outcome was '${{ steps.current-json.outcome }}' instead."
+            exit 1
+          fi
+          if [ -f /tmp/current-json-no-app/current.json.sig ]; then
+            echo "::error::current.json.sig must not exist when the action refused to sign"
+            exit 1
+          fi
+
+  self-test-signing-without-environment-fails:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: echo "fixture tarball contents" > /tmp/fixture.tar.gz
+
+      - name: Generate a throwaway Ed25519 key
+        id: gen-key
+        run: |
+          openssl genpkey -algorithm Ed25519 -out /tmp/test-key.pem
+          {
+            echo "private-key<<SIGN_RELEASE_EOF"
+            cat /tmp/test-key.pem
+            echo "SIGN_RELEASE_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: current-json (expected to fail - signing with no environment)
+        id: current-json
+        continue-on-error: true
+        uses: ./
+        with:
+          app-name: my_app
+          version: "1.2.3"
+          tarball-path: /tmp/fixture.tar.gz
+          signing-key: ${{ steps.gen-key.outputs.private-key }}
+          output-directory: /tmp/current-json-no-env
+
+      - name: Assert it failed and signed nothing
+        run: |
+          if [ "${{ steps.current-json.outcome }}" != "failure" ]; then
+            echo "::error::current-json was expected to fail (signing-key with no environment), but its outcome was '${{ steps.current-json.outcome }}' instead."
+            exit 1
+          fi
+          if [ -f /tmp/current-json-no-env/current.json.sig ]; then
+            echo "::error::current.json.sig must not exist when the action refused to sign"
+            exit 1
+          fi
+
+  self-test-missing-tarball-fails:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: current-json (expected to fail - tarball-path does not exist)
+        id: current-json
+        continue-on-error: true
+        uses: ./
+        with:
+          version: "1.2.3"
+          tarball-path: /tmp/this-file-does-not-exist.tar.gz
+
+      - name: Assert it actually failed
+        if: steps.current-json.outcome != 'failure'
+        run: |
+          echo "::error::current-json was expected to fail (tarball-path doesn't exist), but its outcome was '${{ steps.current-json.outcome }}' instead."
+          exit 1
+
+  self-test-bad-pre-commands-fails:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: echo "fixture tarball contents" > /tmp/fixture.tar.gz
+
+      - name: current-json (expected to fail - pre-commands is not JSON)
+        id: current-json
+        continue-on-error: true
+        uses: ./
+        with:
+          version: "1.2.3"
+          tarball-path: /tmp/fixture.tar.gz
+          pre-commands: "not-json"
+
+      - name: Assert it actually failed
+        if: steps.current-json.outcome != 'failure'
+        run: |
+          echo "::error::current-json was expected to fail (pre-commands isn't valid JSON), but its outcome was '${{ steps.current-json.outcome }}' instead."
+          exit 1
+
+  self-test-bad-hot-upgrade-flag-fails:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: echo "fixture tarball contents" > /tmp/fixture.tar.gz
+
+      - name: current-json (expected to fail - hot-upgrade-config-change isn't true/false)
+        id: current-json
+        continue-on-error: true
+        uses: ./
+        with:
+          version: "1.2.3"
+          tarball-path: /tmp/fixture.tar.gz
+          hot-upgrade-config-change: "maybe"
+
+      - name: Assert it actually failed
+        if: steps.current-json.outcome != 'failure'
+        run: |
+          echo "::error::current-json was expected to fail (hot-upgrade-config-change: maybe isn't true/false), but its outcome was '${{ steps.current-json.outcome }}' instead."
+          exit 1
