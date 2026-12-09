@@ -14,8 +14,9 @@ inputs:
     required: true
   signing-key:
     description: >
-      PEM-encoded Ed25519 private key, typically ${{ secrets.RELEASE_SIGNING_KEY }}. When
-      given, current.json.sig is produced alongside current.json, and the matching public
+      PEM-encoded Ed25519 private key, typically the RELEASE_SIGNING_KEY repository
+      secret, passed through the calling workflow's own secrets context. When given,
+      current.json.sig is produced alongside current.json, and the matching public
       key must be set as release_public_key for this application in deployex.yaml - see
       "Signing monitored-app releases" in
       https://github.com/deployex/deployex/blob/main/guides/docs/yaml/README.md. When
