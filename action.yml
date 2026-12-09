@@ -1,5 +1,5 @@
 name: "sign-release"
-description: "Builds current.json for a DeployEx-monitored release, signing it with Ed25519 when a private key is given, unsigned (checksum only) when it is not."
+description: "Builds current.json for a DeployEx-monitored release, signed with Ed25519 for one application and one environment when a private key is given, unsigned when it is not."
 author: "Thiago Esteves"
 branding:
   icon: "lock"
@@ -12,6 +12,22 @@ inputs:
   tarball-path:
     description: "Path to the release tarball. Its sha256 is written into current.json as checksum."
     required: true
+  app-name:
+    description: >
+      The name of the application in deployex.yaml, written into current.json as app.
+      Required when signing-key is given: DeployEx refuses a signed current.json whose app
+      is not the application it reads it for, so a file signed for one application cannot
+      be used for another.
+    required: false
+    default: ""
+  environment:
+    description: >
+      The environment this release is for: the account_name of deployex.yaml, which is the
+      <env> of versions/<app>/<env>/current.json. Written into current.json as env.
+      Required when signing-key is given: DeployEx refuses a signed current.json whose env
+      is not its own, so a file signed for staging cannot be copied to production.
+    required: false
+    default: ""
   signing-key:
     description: >
       PEM-encoded Ed25519 private key, typically the RELEASE_SIGNING_KEY repository
@@ -45,6 +61,12 @@ outputs:
   checksum:
     description: "The sha256 hex digest of tarball-path, also written into current.json."
     value: ${{ steps.build.outputs.checksum }}
+  signed-at:
+    description: >
+      When current.json was written, in seconds since 1970, also written into it as
+      signed_at. DeployEx refuses a signed current.json older than the release it deployed
+      last, so going back to a version means running this action again for it.
+    value: ${{ steps.build.outputs.signed-at }}
   signed:
     description: "\"true\" if signing-key was given and current.json.sig was produced, \"false\" otherwise."
     value: ${{ steps.build.outputs.signed }}
@@ -65,6 +87,8 @@ runs:
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
+        APP_NAME: ${{ inputs.app-name }}
+        ENVIRONMENT: ${{ inputs.environment }}
         TARBALL_PATH: ${{ inputs.tarball-path }}
         SIGNING_KEY: ${{ inputs.signing-key }}
         PRE_COMMANDS: ${{ inputs.pre-commands }}

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- **Breaking:** signing needs the new `app-name` and `environment` inputs, and the action fails without them when `signing-key` is given. DeployEx refuses a signed `current.json` whose `app` and `env` are not the application and the environment it reads it for, so a file signed for staging cannot be copied to production, nor from one application to another. A release signed by 1.0.0 has neither and is refused by a DeployEx that verifies releases. An unsigned `current.json` needs neither.
+
+### Added
+
+- `app-name` and `environment` inputs, written into `current.json` as `app` and `env`.
+- `signed_at` in `current.json`, the time it was written in seconds since 1970, and the `signed-at` output. DeployEx refuses a signed `current.json` older than the release it deployed last, so an old file and its signature cannot be put back.
+
 ## 1.0.0
 
 ### Added

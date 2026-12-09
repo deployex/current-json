@@ -53,7 +53,7 @@ jobs:
             echo "::error::current.json.sig must not exist when no signing-key was given"
             exit 1
           fi
-          if ! jq -e '.checksum == "${{ steps.sign-release.outputs.checksum }}" and (has("pre_commands")) and (has("hot_upgrade_config_change") | not)' /tmp/sign-release-unsigned/current.json; then
+          if ! jq -e '.checksum == "${{ steps.sign-release.outputs.checksum }}" and (has("pre_commands")) and (has("signed_at")) and (has("hot_upgrade_config_change") | not) and (has("app") | not) and (has("env") | not)' /tmp/sign-release-unsigned/current.json; then
             echo "::error::current.json did not have the expected shape"
             exit 1
           fi
@@ -88,6 +88,8 @@ jobs:
         with:
           version: "1.2.3"
           tarball-path: /tmp/fixture.tar.gz
+          app-name: my_app
+          environment: prod
           signing-key: ${{ steps.gen-key.outputs.private-key }}
           pre-commands: '["echo hello"]'
           hot-upgrade-config-change: "true"
@@ -107,6 +109,95 @@ jobs:
             -in /tmp/sign-release-signed/current.json -sigfile /tmp/sign-release-signed/current.json.sig
           if ! jq -e '.pre_commands == ["echo hello"] and .hot_upgrade_config_change == true' /tmp/sign-release-signed/current.json; then
             echo "::error::current.json did not have the expected pre_commands/hot_upgrade_config_change"
+            exit 1
+          fi
+          # What ties the signature to one application, one environment and one moment
+          if ! jq -e --argjson signed_at "${{ steps.sign-release.outputs.signed-at }}" \
+            '.app == "my_app" and .env == "prod" and .signed_at == $signed_at and ($signed_at > 1700000000)' \
+            /tmp/sign-release-signed/current.json; then
+            echo "::error::current.json did not have the expected app/env/signed_at"
+            exit 1
+          fi
+
+  # A signature without app or env would be refused by every DeployEx, so the action
+  # refuses to make one. Two jobs, one for each of the two inputs.
+  self-test-signing-without-app-name-fails:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: echo "fixture tarball contents" > /tmp/fixture.tar.gz
+
+      - name: Generate a throwaway Ed25519 key
+        id: gen-key
+        run: |
+          openssl genpkey -algorithm Ed25519 -out /tmp/test-key.pem
+          {
+            echo "private-key<<SIGN_RELEASE_EOF"
+            cat /tmp/test-key.pem
+            echo "SIGN_RELEASE_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: sign-release (expected to fail - signing with no app-name)
+        id: sign-release
+        continue-on-error: true
+        uses: ./
+        with:
+          environment: prod
+          version: "1.2.3"
+          tarball-path: /tmp/fixture.tar.gz
+          signing-key: ${{ steps.gen-key.outputs.private-key }}
+          output-directory: /tmp/sign-release-no-app
+
+      - name: Assert it failed and signed nothing
+        run: |
+          if [ "${{ steps.sign-release.outcome }}" != "failure" ]; then
+            echo "::error::sign-release was expected to fail (signing-key with no app-name), but its outcome was '${{ steps.sign-release.outcome }}' instead."
+            exit 1
+          fi
+          if [ -f /tmp/sign-release-no-app/current.json.sig ]; then
+            echo "::error::current.json.sig must not exist when the action refused to sign"
+            exit 1
+          fi
+
+  self-test-signing-without-environment-fails:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: echo "fixture tarball contents" > /tmp/fixture.tar.gz
+
+      - name: Generate a throwaway Ed25519 key
+        id: gen-key
+        run: |
+          openssl genpkey -algorithm Ed25519 -out /tmp/test-key.pem
+          {
+            echo "private-key<<SIGN_RELEASE_EOF"
+            cat /tmp/test-key.pem
+            echo "SIGN_RELEASE_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: sign-release (expected to fail - signing with no environment)
+        id: sign-release
+        continue-on-error: true
+        uses: ./
+        with:
+          app-name: my_app
+          version: "1.2.3"
+          tarball-path: /tmp/fixture.tar.gz
+          signing-key: ${{ steps.gen-key.outputs.private-key }}
+          output-directory: /tmp/sign-release-no-env
+
+      - name: Assert it failed and signed nothing
+        run: |
+          if [ "${{ steps.sign-release.outcome }}" != "failure" ]; then
+            echo "::error::sign-release was expected to fail (signing-key with no environment), but its outcome was '${{ steps.sign-release.outcome }}' instead."
+            exit 1
+          fi
+          if [ -f /tmp/sign-release-no-env/current.json.sig ]; then
+            echo "::error::current.json.sig must not exist when the action refused to sign"
             exit 1
           fi
 

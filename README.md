@@ -1,6 +1,6 @@
 # sign-release
 
-CI action that builds `current.json` for a DeployEx-monitored application release, and signs it with Ed25519 when a private key is given.
+CI action that builds `current.json` for a DeployEx-monitored application release, and signs it with Ed25519, for one application and one environment, when a private key is given.
 
 ## Why
 
@@ -11,13 +11,35 @@ That document describes the recipe by hand: `sha256sum`, `jq`, `openssl pkeyutl 
 ## Usage
 
 ```yaml
-- uses: deployex/sign-release@v1
+- uses: deployex/sign-release@v2
   with:
+    app-name: my_app # the name of the application in deployex.yaml
+    environment: prod # the account_name of deployex.yaml
     version: "1.2.3"
     tarball-path: _build/prod/my_app-1.2.3.tar.gz
     signing-key: ${{ secrets.RELEASE_SIGNING_KEY }} # optional - omit for an unsigned current.json
     pre-commands: '["bin/my_app eval \"MyApp.Release.migrate()\""]' # optional - defaults to []
 ```
+
+What it writes, for a signed release:
+
+```json
+{
+  "app": "my_app",
+  "env": "prod",
+  "version": "1.2.3",
+  "checksum": "9f2c4e0a...",
+  "signed_at": 1796000000,
+  "pre_commands": ["bin/my_app eval \"MyApp.Release.migrate()\""]
+}
+```
+
+A signature says who wrote the file, not where it belongs or when. DeployEx refuses a signed `current.json` unless `app` and `env` are the application and the environment it reads it for, `checksum` is the sha256 of the tarball it downloads, and `signed_at` is not older than the release it deployed last. So a file signed for staging cannot be copied to production, and an old one cannot be put back.
+
+That last point has two consequences for a pipeline:
+
+- **Going back to a version means running this action again for it**, which signs it with the time of that run. The `current.json` and the signature of a previous release, put back as they were, are refused as a replay.
+- **Release jobs run one at a time.** Two that finish out of order leave the older signature as the last one written, and a host that already deployed the newer one refuses it. A `concurrency` group on the job is enough.
 
 Writes `current.json` (and, with `signing-key` set, `current.json.sig`) to `output-directory` (`.` by default). Publishing those files - to S3, GCS, Azure, or a local path, wherever DeployEx's `Deployer.Release.Adapter` for this application reads from - is the calling workflow's job; this action only builds them.
 
@@ -27,9 +49,11 @@ Without `signing-key`, `current.json` is still written, just unsigned - exactly 
 
 | Input | Required | Default | Description |
 |---|---|---|---|
+| `app-name` | to sign | `""` | The name of the application in `deployex.yaml`. Written into `current.json` as `app`. |
+| `environment` | to sign | `""` | The `account_name` of `deployex.yaml`, the `<env>` of `versions/<app>/<env>/`. Written into `current.json` as `env`. |
 | `version` | yes | - | Written into `current.json` as `version`. |
 | `tarball-path` | yes | - | Path to the release tarball. Its sha256 is written into `current.json` as `checksum`. |
-| `signing-key` | no | `""` | PEM-encoded Ed25519 private key, typically `${{ secrets.RELEASE_SIGNING_KEY }}`. Signs `current.json` when given. |
+| `signing-key` | no | `""` | PEM-encoded Ed25519 private key, typically `${{ secrets.RELEASE_SIGNING_KEY }}`. Signs `current.json` when given, which needs `app-name` and `environment`. |
 | `pre-commands` | no | `"[]"` | JSON array, written into `current.json` as `pre_commands`. |
 | `hot-upgrade-config-change` | no | `""` | `"true"` or `"false"`, written into `current.json` as `hot_upgrade_config_change`. Left out of `current.json` entirely when empty. |
 | `output-directory` | no | `"."` | Directory `current.json` (and `current.json.sig`, when signed) are written to. |
@@ -39,6 +63,7 @@ Without `signing-key`, `current.json` is still written, just unsigned - exactly 
 | Output | Description |
 |---|---|
 | `checksum` | The sha256 hex digest of `tarball-path`. |
+| `signed-at` | When `current.json` was written, in seconds since 1970, also written into it as `signed_at`. |
 | `signed` | `"true"` if `current.json.sig` was produced, `"false"` otherwise. |
 | `current-json-path` | Path to the written `current.json`. |
 
@@ -49,15 +74,17 @@ openssl genpkey -algorithm Ed25519 -out release-signing-key.pem
 gh secret set RELEASE_SIGNING_KEY --repo <org>/<repo> < release-signing-key.pem
 
 # the public key half, to paste into release_public_key in deployex.yaml
-openssl pkey -in release-signing-key.pem -pubout -outform DER -out release-signing-key.der
-tail -c 32 release-signing-key.der | base64
+openssl pkey -in release-signing-key.pem -pubout
 ```
+
+`release_public_key` takes that PEM as it is, or the 32 bytes of the key in base64 (`openssl pkey -in release-signing-key.pem -pubout -outform DER | tail -c 32 | base64`), and a list of keys for the time of a rotation.
+Use one key for each environment: `env` already stops a file signed for staging from being deployed in production, and a key of its own means a staging key that leaks signs nothing for production.
 
 [`deployex/myphoenixapp`](https://github.com/deployex/myphoenixapp) is a worked example end to end: its `.github/workflows/release.yml` calls this action on a tag push, with its own `RELEASE_SIGNING_KEY` secret already set.
 
 ## Tested against
 
-`.github/workflows/ci.yml` runs this action against itself on every push: the signed path (including a cryptographic verification of the produced signature against the throwaway test key, and that `pre_commands`/`hot_upgrade_config_change` land correctly), the unsigned path (asserting `current.json.sig` is absent), and three failure modes - a missing `tarball-path`, invalid `pre-commands` JSON, and an invalid `hot-upgrade-config-change` value. `shellcheck` runs against the script on every push.
+`.github/workflows/ci.yml` runs this action against itself on every push: the signed path (a cryptographic verification of the produced signature against the throwaway test key, and that `app`, `env`, `signed_at`, `pre_commands` and `hot_upgrade_config_change` land correctly), the unsigned path (asserting `current.json.sig` is absent, and `app` and `env` with it), and five failure modes - signing with no `app-name`, signing with no `environment`, a missing `tarball-path`, invalid `pre-commands` JSON, and a `hot-upgrade-config-change` that is not `true` or `false`. `shellcheck` runs against the script.
 
 ## Releasing
 
