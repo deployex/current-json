@@ -34,10 +34,9 @@ What it writes, for a signed release:
 }
 ```
 
-DeployEx runs an Elixir pre-command as `bin/<app_name> <pre-command>`, prepending the release's own
-path itself - a `bin/my_app` prefix in `pre-commands` here would run twice. For any other language,
-write the whole shell command instead, for example `"./migrate.sh"`. See "Pre-commands" in
-[`deployex`'s README](https://github.com/deployex/deployex#pre-commands).
+DeployEx runs a pre-command as `bin/<app_name> <pre-command>`, prepending the release's own path
+itself - a `bin/my_app` prefix in `pre-commands` here would run twice. See "Pre-commands (Elixir
+only)" in [`deployex`'s README](https://github.com/deployex/deployex#pre-commands-elixir-only).
 
 A signature says who wrote the file, not where it belongs or when. DeployEx refuses a signed `current.json` unless `app` and `env` are the application and the environment it reads it for, `checksum` is the sha256 of the tarball it downloads, and `signed_at` is not older than the release it deployed last. So a file signed for staging cannot be copied to production, and an old one cannot be put back.
 
