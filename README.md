@@ -18,7 +18,7 @@ That document describes the recipe by hand: `sha256sum`, `jq`, `openssl pkeyutl 
     version: "1.2.3"
     tarball-path: _build/prod/my_app-1.2.3.tar.gz
     signing-key: ${{ secrets.RELEASE_SIGNING_KEY }} # optional - omit for an unsigned current.json
-    pre-commands: '["bin/my_app eval \"MyApp.Release.migrate()\""]' # optional - defaults to []
+    pre-commands: '["eval \"MyApp.Release.migrate()\""]' # optional - defaults to []
 ```
 
 What it writes, for a signed release:
@@ -30,9 +30,14 @@ What it writes, for a signed release:
   "version": "1.2.3",
   "checksum": "9f2c4e0a...",
   "signed_at": 1796000000,
-  "pre_commands": ["bin/my_app eval \"MyApp.Release.migrate()\""]
+  "pre_commands": ["eval \"MyApp.Release.migrate()\""]
 }
 ```
+
+DeployEx runs an Elixir pre-command as `bin/<app_name> <pre-command>`, prepending the release's own
+path itself - a `bin/my_app` prefix in `pre-commands` here would run twice. For any other language,
+write the whole shell command instead, for example `"./migrate.sh"`. See "Pre-commands" in
+[`deployex`'s README](https://github.com/deployex/deployex#pre-commands).
 
 A signature says who wrote the file, not where it belongs or when. DeployEx refuses a signed `current.json` unless `app` and `env` are the application and the environment it reads it for, `checksum` is the sha256 of the tarball it downloads, and `signed_at` is not older than the release it deployed last. So a file signed for staging cannot be copied to production, and an old one cannot be put back.
 
